@@ -1,0 +1,771 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  ChevronLeft, Plus, MapPin, Camera, Calendar, Sparkles, Wind, Sun,
+  Droplets, TrendingUp, AlertCircle, Crown, Flower2, ThermometerSun,
+  Hexagon, Settings, BookOpen, Mic, MessageCircle, Send, Shield, Trash2, Download
+} from 'lucide-react';
+
+/* ---------------- Storage helpers ---------------- */
+const STORAGE_KEYS = {
+  hives: 'hive_hives_v1',
+  visits: 'hive_visits_v1',
+  feedback: 'hive_feedback_v1',
+  settings: 'hive_settings_v1'
+};
+
+const loadJSON = (key, fallback) => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch { return fallback; }
+};
+const saveJSON = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} };
+
+/* ---------------- Sample seed (only on first run) ---------------- */
+const SEED_HIVES = [
+  {
+    id: 'seed-1',
+    name: 'Marigold',
+    location: 'Backyard, East Fence',
+    coords: null,
+    established: 'Apr 2024',
+    health: 92,
+    population: 'Strong',
+    queen: 'Marked Blue (2024)',
+    variety: 'Italian',
+    color: '#d97706',
+    activity: 'High',
+    temperament: 'Calm',
+    photo: null
+  }
+];
+
+/* ---------------- Main App ---------------- */
+export default function App() {
+  const [screen, setScreen] = useState('home');
+  const [selectedHiveId, setSelectedHiveId] = useState(null);
+  const [hives, setHives] = useState(() => loadJSON(STORAGE_KEYS.hives, SEED_HIVES));
+  const [visits, setVisits] = useState(() => loadJSON(STORAGE_KEYS.visits, []));
+  const [feedback, setFeedback] = useState(() => loadJSON(STORAGE_KEYS.feedback, []));
+  const [settings, setSettings] = useState(() => loadJSON(STORAGE_KEYS.settings, { beginnerMode: true }));
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [logoTaps, setLogoTaps] = useState(0);
+
+  useEffect(() => saveJSON(STORAGE_KEYS.hives, hives), [hives]);
+  useEffect(() => saveJSON(STORAGE_KEYS.visits, visits), [visits]);
+  useEffect(() => saveJSON(STORAGE_KEYS.feedback, feedback), [feedback]);
+  useEffect(() => saveJSON(STORAGE_KEYS.settings, settings), [settings]);
+
+  const selectedHive = hives.find(h => h.id === selectedHiveId);
+  const hiveVisits = visits.filter(v => v.hiveId === selectedHiveId).sort((a, b) => b.timestamp - a.timestamp);
+
+  const addHive = (hive) => setHives(prev => [...prev, { ...hive, id: `hive-${Date.now()}` }]);
+  const addVisit = (visit) => setVisits(prev => [...prev, { ...visit, id: `visit-${Date.now()}`, timestamp: Date.now() }]);
+  const submitFeedback = (message, screenContext) => {
+    setFeedback(prev => [...prev, {
+      id: `fb-${Date.now()}`,
+      message,
+      screen: screenContext,
+      timestamp: Date.now(),
+      userAgent: navigator.userAgent,
+      version: '0.1.0'
+    }]);
+  };
+
+  const handleLogoTap = () => {
+    const next = logoTaps + 1;
+    setLogoTaps(next);
+    if (next >= 5) { setScreen('admin'); setLogoTaps(0); }
+    setTimeout(() => setLogoTaps(0), 2000);
+  };
+
+  return (
+    <div className="min-h-screen w-full" style={{
+      background: 'radial-gradient(ellipse at top, #fef3c7 0%, #fde68a 40%, #fbbf24 100%)',
+      fontFamily: "'Fraunces', Georgia, serif"
+    }}>
+      <GlobalStyles />
+
+      <div className="max-w-md mx-auto min-h-screen hex-pattern relative overflow-hidden">
+
+        {/* HEADER */}
+        <header className="px-6 pt-12 pb-4 flex items-center justify-between relative z-10">
+          {screen !== 'home' ? (
+            <button onClick={() => setScreen('home')} className="w-10 h-10 rounded-full comb-card flex items-center justify-center">
+              <ChevronLeft size={20} color="#92400e" />
+            </button>
+          ) : (
+            <button onClick={handleLogoTap} className="flex items-center gap-2">
+              <Hexagon size={28} color="#92400e" fill="#d97706" strokeWidth={1.5} />
+              <h1 style={{ fontSize: 28, fontWeight: 600, color: '#451a03', letterSpacing: '-0.02em' }}>Hive</h1>
+            </button>
+          )}
+          <div className="flex gap-2">
+            <button onClick={() => setFeedbackOpen(true)} className="w-10 h-10 rounded-full comb-card flex items-center justify-center">
+              <MessageCircle size={18} color="#92400e" />
+            </button>
+            <button onClick={() => setScreen('settings')} className="w-10 h-10 rounded-full comb-card flex items-center justify-center">
+              <Settings size={18} color="#92400e" />
+            </button>
+          </div>
+        </header>
+
+        {screen === 'home' && (
+          <HomeScreen
+            hives={hives}
+            onSelectHive={(h) => { setSelectedHiveId(h.id); setScreen('hive'); }}
+            onAdd={() => setScreen('add')}
+            onReport={() => setScreen('report')}
+          />
+        )}
+        {screen === 'hive' && selectedHive && (
+          <HiveDetail hive={selectedHive} visits={hiveVisits} onAddVisit={addVisit} />
+        )}
+        {screen === 'report' && (
+          <WeeklyReport hives={hives} beginnerMode={settings.beginnerMode} />
+        )}
+        {screen === 'add' && (
+          <AddHive onSave={(h) => { addHive(h); setScreen('home'); }} />
+        )}
+        {screen === 'settings' && (
+          <SettingsScreen settings={settings} setSettings={setSettings} />
+        )}
+        {screen === 'admin' && (
+          <AdminPanel feedback={feedback} hives={hives} visits={visits} onClearFeedback={() => setFeedback([])} />
+        )}
+
+        {screen === 'home' && (
+          <button
+            onClick={() => setScreen('add')}
+            className="honey-button fixed bottom-6 right-6 w-16 h-16 rounded-full flex items-center justify-center z-20"
+            style={{ color: '#fffbeb' }}
+          >
+            <Plus size={28} strokeWidth={2.5} />
+          </button>
+        )}
+
+        {feedbackOpen && (
+          <FeedbackModal
+            currentScreen={screen}
+            onClose={() => setFeedbackOpen(false)}
+            onSubmit={(msg) => { submitFeedback(msg, screen); setFeedbackOpen(false); }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- Home Screen ---------------- */
+function HomeScreen({ hives, onSelectHive, onAdd, onReport }) {
+  const today = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+  const weather = { temp: 72, condition: 'Partly Cloudy', humidity: 58, wind: 6, forecast: 'Good foraging weather through Saturday' };
+  const blooming = ['Clover', 'Black Locust', 'Tulip Poplar', 'Wild Blackberry'];
+
+  return (
+    <div className="px-6 pb-32">
+      <div className="mb-6">
+        <p className="mono text-xs uppercase tracking-widest mb-1" style={{ color: '#92400e' }}>{today}</p>
+        <h2 style={{ fontSize: 32, fontWeight: 400, color: '#451a03', lineHeight: 1.1, letterSpacing: '-0.02em' }}>
+          Good morning.<br />
+          <span style={{ fontStyle: 'italic', fontWeight: 300 }}>Your bees are busy.</span>
+        </h2>
+      </div>
+
+      <div className="comb-card rounded-2xl p-4 mb-6">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-3">
+            <Sun size={32} color="#d97706" />
+            <div>
+              <div style={{ fontSize: 24, fontWeight: 500, color: '#451a03' }}>{weather.temp}°F</div>
+              <div className="mono text-xs" style={{ color: '#92400e' }}>{weather.condition}</div>
+            </div>
+          </div>
+          <div className="flex gap-4 text-right">
+            <div><Droplets size={14} color="#92400e" className="inline" /><div className="mono text-xs mt-1" style={{ color: '#451a03' }}>{weather.humidity}%</div></div>
+            <div><Wind size={14} color="#92400e" className="inline" /><div className="mono text-xs mt-1" style={{ color: '#451a03' }}>{weather.wind}mph</div></div>
+          </div>
+        </div>
+        <p style={{ fontSize: 13, color: '#78350f', fontStyle: 'italic' }}>{weather.forecast}</p>
+      </div>
+
+      <button onClick={onReport} className="w-full comb-card rounded-2xl p-5 mb-6 text-left relative overflow-hidden">
+        <div className="absolute top-0 right-0 w-32 h-32 opacity-10"><Hexagon size={128} color="#92400e" /></div>
+        <div className="flex items-center gap-2 mb-2">
+          <Sparkles size={16} color="#d97706" />
+          <span className="mono text-xs uppercase tracking-widest" style={{ color: '#92400e' }}>This Week's Report</span>
+        </div>
+        <h3 style={{ fontSize: 20, fontWeight: 500, color: '#451a03', marginBottom: 8 }}>3 things to check on</h3>
+        <p style={{ fontSize: 13, color: '#78350f' }}>Black locust is blooming — expect a nectar flow. Time for a varroa check.</p>
+        <div className="mt-3 mono text-xs" style={{ color: '#d97706' }}>Read full report →</div>
+      </button>
+
+      <div className="flex items-center justify-between mb-3">
+        <h3 className="mono text-xs uppercase tracking-widest" style={{ color: '#92400e' }}>Your Hives ({hives.length})</h3>
+        <button onClick={onAdd} className="flex items-center gap-1 text-xs mono" style={{ color: '#d97706' }}>
+          <Plus size={14} /> Add
+        </button>
+      </div>
+
+      {hives.length === 0 ? (
+        <div className="comb-card rounded-2xl p-6 text-center">
+          <Hexagon size={40} color="#d97706" className="mx-auto mb-3" />
+          <p style={{ color: '#78350f' }}>No hives yet. Tap + to add your first.</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {hives.map((hive) => <HiveCard key={hive.id} hive={hive} onClick={() => onSelectHive(hive)} />)}
+        </div>
+      )}
+
+      <div className="mt-6 comb-card rounded-2xl p-4">
+        <div className="flex items-center gap-2 mb-3">
+          <Flower2 size={16} color="#d97706" />
+          <span className="mono text-xs uppercase tracking-widest" style={{ color: '#92400e' }}>Blooming Near You</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {blooming.map((b) => (
+            <span key={b} className="text-xs px-3 py-1 rounded-full" style={{ background: 'rgba(217, 119, 6, 0.12)', color: '#78350f', fontStyle: 'italic' }}>{b}</span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HiveCard({ hive, onClick }) {
+  return (
+    <button onClick={onClick} className="w-full comb-card rounded-2xl p-4 text-left flex items-center gap-4">
+      <div className="relative">
+        {hive.photo ? (
+          <img src={hive.photo} alt={hive.name} className="w-14 h-14 rounded-2xl object-cover" />
+        ) : (
+          <div className="w-14 h-14 rounded-2xl flex items-center justify-center" style={{ background: hive.color }}>
+            <Hexagon size={28} color="#fffbeb" fill="#fffbeb" />
+          </div>
+        )}
+        <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-white flex items-center justify-center text-[10px] mono font-bold" style={{ color: hive.color, border: `2px solid ${hive.color}` }}>
+          {hive.health}
+        </div>
+      </div>
+      <div className="flex-1">
+        <div className="flex items-center gap-2">
+          <h4 style={{ fontSize: 18, fontWeight: 500, color: '#451a03' }}>{hive.name}</h4>
+          <span className="mono text-[10px] uppercase px-2 py-0.5 rounded-full" style={{ background: 'rgba(180, 83, 9, 0.1)', color: '#92400e' }}>
+            {hive.population}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 mt-0.5">
+          <MapPin size={11} color="#92400e" />
+          <span className="text-xs" style={{ color: '#78350f' }}>{hive.location}</span>
+        </div>
+      </div>
+    </button>
+  );
+}
+
+/* ---------------- Hive Detail ---------------- */
+function HiveDetail({ hive, visits, onAddVisit }) {
+  const [showAddVisit, setShowAddVisit] = useState(false);
+
+  return (
+    <div className="px-6 pb-32">
+      <div className="flex items-start gap-4 mb-6">
+        {hive.photo ? (
+          <img src={hive.photo} alt={hive.name} className="w-20 h-20 rounded-3xl object-cover float-anim" />
+        ) : (
+          <div className="w-20 h-20 rounded-3xl flex items-center justify-center float-anim" style={{ background: hive.color }}>
+            <Hexagon size={44} color="#fffbeb" fill="#fffbeb" />
+          </div>
+        )}
+        <div className="flex-1 pt-2">
+          <h2 style={{ fontSize: 32, fontWeight: 500, color: '#451a03', letterSpacing: '-0.02em' }}>{hive.name}</h2>
+          <p className="mono text-xs" style={{ color: '#92400e' }}>Est. {hive.established}</p>
+        </div>
+      </div>
+
+      <div className="comb-card rounded-2xl p-5 mb-4 flex items-center gap-5">
+        <div className="w-20 h-20 rounded-full flex items-center justify-center health-ring" style={{ '--p': `${hive.health * 3.6}deg` }}>
+          <div className="w-16 h-16 rounded-full bg-amber-50 flex flex-col items-center justify-center">
+            <span style={{ fontSize: 22, fontWeight: 600, color: '#451a03' }}>{hive.health}</span>
+            <span className="mono text-[9px]" style={{ color: '#92400e' }}>HEALTH</span>
+          </div>
+        </div>
+        <div className="flex-1">
+          <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03' }}>Looking strong</h4>
+          <p className="text-xs mt-1" style={{ color: '#78350f' }}>Activity is high. Population trending upward.</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 mb-4">
+        <StatCard icon={Crown} label="Queen" value={hive.queen} />
+        <StatCard icon={TrendingUp} label="Activity" value={hive.activity} />
+        <StatCard icon={ThermometerSun} label="Temperament" value={hive.temperament} />
+        <StatCard icon={MapPin} label="Location" value={hive.location} />
+      </div>
+
+      <div className="mb-4">
+        <h3 className="mono text-xs uppercase tracking-widest mb-3" style={{ color: '#92400e' }}>Recent Visits ({visits.length})</h3>
+        {visits.length === 0 ? (
+          <div className="comb-card rounded-2xl p-4 text-center text-sm" style={{ color: '#78350f' }}>
+            No visits logged yet. Tap below to log your first.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {visits.map((v) => (
+              <div key={v.id} className="comb-card rounded-2xl p-4">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full" style={{ background: 'rgba(217, 119, 6, 0.15)', color: '#92400e' }}>
+                    {v.type}
+                  </span>
+                  <span className="mono text-[10px]" style={{ color: '#a16207' }}>{relativeTime(v.timestamp)}</span>
+                </div>
+                <p className="text-sm mt-1" style={{ color: '#451a03' }}>{v.note}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {showAddVisit ? (
+        <VisitForm
+          onSave={(visit) => { onAddVisit({ ...visit, hiveId: hive.id }); setShowAddVisit(false); }}
+          onCancel={() => setShowAddVisit(false)}
+        />
+      ) : (
+        <button onClick={() => setShowAddVisit(true)} className="honey-button w-full rounded-2xl py-4 mono text-sm uppercase tracking-widest" style={{ color: '#fffbeb' }}>
+          Log a Visit
+        </button>
+      )}
+    </div>
+  );
+}
+
+function StatCard({ icon: Icon, label, value }) {
+  return (
+    <div className="comb-card rounded-2xl p-4">
+      <Icon size={16} color="#d97706" className="mb-2" />
+      <div className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>{label}</div>
+      <div style={{ fontSize: 14, color: '#451a03', fontWeight: 500, marginTop: 4 }}>{value}</div>
+    </div>
+  );
+}
+
+function VisitForm({ onSave, onCancel }) {
+  const [type, setType] = useState('inspection');
+  const [note, setNote] = useState('');
+
+  return (
+    <div className="comb-card rounded-2xl p-5">
+      <h4 className="mono text-xs uppercase tracking-widest mb-3" style={{ color: '#92400e' }}>New Visit</h4>
+      <div className="flex gap-2 mb-3">
+        {['inspection', 'observation', 'treatment', 'harvest'].map((t) => (
+          <button key={t} onClick={() => setType(t)}
+            className="text-xs px-3 py-1.5 rounded-full mono uppercase tracking-wider"
+            style={{
+              background: type === t ? '#d97706' : 'rgba(217, 119, 6, 0.15)',
+              color: type === t ? '#fffbeb' : '#92400e'
+            }}>{t}</button>
+        ))}
+      </div>
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder="What did you observe?"
+        rows={4}
+        className="w-full bg-transparent outline-none border rounded-xl p-3 text-sm"
+        style={{ borderColor: 'rgba(180, 83, 9, 0.2)', color: '#451a03' }}
+      />
+      <div className="flex gap-2 mt-3">
+        <button onClick={onCancel} className="flex-1 rounded-2xl py-3 mono text-xs uppercase tracking-widest" style={{ background: 'rgba(180, 83, 9, 0.1)', color: '#92400e' }}>
+          Cancel
+        </button>
+        <button onClick={() => note.trim() && onSave({ type, note })} className="honey-button flex-1 rounded-2xl py-3 mono text-xs uppercase tracking-widest" style={{ color: '#fffbeb' }}>
+          Save
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- Weekly Report ---------------- */
+function WeeklyReport({ hives, beginnerMode }) {
+  const weekOf = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return (
+    <div className="px-6 pb-32">
+      <div className="mb-6">
+        <p className="mono text-xs uppercase tracking-widest mb-1" style={{ color: '#92400e' }}>Week of {weekOf}</p>
+        <h2 style={{ fontSize: 28, fontWeight: 400, color: '#451a03', lineHeight: 1.15, letterSpacing: '-0.02em' }}>
+          Your weekly<br /><span style={{ fontStyle: 'italic' }}>hive report</span>
+        </h2>
+      </div>
+      <div className="space-y-4">
+        <ReportCard
+          tone="warn" icon={AlertCircle} label="Needs Attention"
+          title="Check defensive behavior"
+          body="If any hive has shown increased defensiveness, it can indicate a queenless hive or pest pressure. A frame-by-frame inspection within 5–7 days is wise."
+        />
+        <ReportCard
+          tone="good" icon={Flower2} label="Opportunity"
+          title="Black locust is blooming"
+          body="A major nectar flow is expected. Make sure all hives have super space — strong hives should be ready to expand."
+        />
+        <ReportCard
+          tone="info" icon={Calendar} label="Schedule"
+          title="Varroa check due"
+          body="A monthly mite count keeps things in check before the main honey flow. A sugar roll or alcohol wash is the gold standard."
+        />
+        {beginnerMode && (
+          <div className="rounded-2xl p-5" style={{ background: 'linear-gradient(135deg, #fef3c7 0%, #fcd34d 100%)', border: '1px dashed #92400e' }}>
+            <div className="flex items-center gap-2 mb-2">
+              <BookOpen size={16} color="#92400e" />
+              <span className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>Beginner Tip</span>
+            </div>
+            <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03', marginBottom: 6 }}>What's a nectar flow?</h4>
+            <p className="text-sm" style={{ color: '#78350f' }}>
+              When local flowers produce lots of nectar at once, bees collect it rapidly and convert it to honey. Give them room to store it.
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ReportCard({ tone, icon: Icon, label, title, body }) {
+  const colors = {
+    warn: '#dc2626', good: '#16a34a', info: '#d97706'
+  };
+  return (
+    <div className="comb-card rounded-2xl p-5">
+      <div className="flex items-center gap-2 mb-2">
+        <Icon size={16} color={colors[tone]} />
+        <span className="mono text-[10px] uppercase tracking-wider" style={{ color: colors[tone] }}>{label}</span>
+      </div>
+      <h4 style={{ fontSize: 17, fontWeight: 500, color: '#451a03', marginBottom: 6 }}>{title}</h4>
+      <p className="text-sm" style={{ color: '#78350f' }}>{body}</p>
+    </div>
+  );
+}
+
+/* ---------------- Add Hive ---------------- */
+function AddHive({ onSave }) {
+  const [name, setName] = useState('');
+  const [variety, setVariety] = useState('Italian');
+  const [location, setLocation] = useState('');
+  const [coords, setCoords] = useState(null);
+  const [photo, setPhoto] = useState(null);
+  const [gettingLocation, setGettingLocation] = useState(false);
+  const fileInputRef = useRef(null);
+
+  const handlePhoto = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => setPhoto(ev.target.result);
+    reader.readAsDataURL(file);
+
+    // Try to get location at same time
+    if (!coords && 'geolocation' in navigator) {
+      setGettingLocation(true);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          setGettingLocation(false);
+        },
+        () => setGettingLocation(false),
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
+    }
+  };
+
+  const handleSave = () => {
+    if (!name.trim()) return;
+    const colors = ['#d97706', '#b45309', '#92400e', '#a16207', '#854d0e'];
+    onSave({
+      name: name.trim(),
+      location: location.trim() || (coords ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}` : 'Location TBD'),
+      coords,
+      established: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+      health: 85,
+      population: 'New',
+      queen: 'Unmarked',
+      variety,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      activity: 'Establishing',
+      temperament: 'Unknown',
+      photo
+    });
+  };
+
+  return (
+    <div className="px-6 pb-32">
+      <h2 style={{ fontSize: 28, fontWeight: 400, color: '#451a03', letterSpacing: '-0.02em', marginBottom: 4 }}>
+        New <span style={{ fontStyle: 'italic' }}>hive</span>
+      </h2>
+      <p className="text-sm mb-6" style={{ color: '#78350f' }}>Snap a photo and we'll grab your location.</p>
+
+      <input ref={fileInputRef} type="file" accept="image/*" capture="environment" onChange={handlePhoto} className="hidden" />
+
+      <button onClick={() => fileInputRef.current?.click()}
+        className="w-full aspect-square comb-card rounded-3xl flex flex-col items-center justify-center gap-3 mb-4 border-2 border-dashed overflow-hidden"
+        style={{ borderColor: '#d97706' }}>
+        {photo ? (
+          <img src={photo} alt="Hive" className="w-full h-full object-cover" />
+        ) : (
+          <>
+            <Camera size={48} color="#d97706" strokeWidth={1.5} />
+            <span className="mono text-xs uppercase tracking-widest" style={{ color: '#92400e' }}>Tap to capture</span>
+            <span className="text-xs" style={{ color: '#a16207' }}>Location saved automatically</span>
+          </>
+        )}
+      </button>
+
+      <div className="space-y-3">
+        <div className="comb-card rounded-2xl p-4">
+          <label className="mono text-[10px] uppercase tracking-wider block mb-1" style={{ color: '#92400e' }}>Hive Name</label>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Lavender, Hive #4..."
+            className="w-full bg-transparent outline-none" style={{ fontSize: 16, color: '#451a03' }} />
+        </div>
+        <div className="comb-card rounded-2xl p-4">
+          <label className="mono text-[10px] uppercase tracking-wider block mb-1" style={{ color: '#92400e' }}>Bee Variety</label>
+          <select value={variety} onChange={(e) => setVariety(e.target.value)} className="w-full bg-transparent outline-none" style={{ fontSize: 16, color: '#451a03' }}>
+            <option>Italian</option><option>Carniolan</option><option>Russian</option>
+            <option>Buckfast</option><option>Saskatraz</option><option>Not sure</option>
+          </select>
+        </div>
+        <div className="comb-card rounded-2xl p-4">
+          <label className="mono text-[10px] uppercase tracking-wider block mb-1" style={{ color: '#92400e' }}>Location Label</label>
+          <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Backyard, East Fence"
+            className="w-full bg-transparent outline-none" style={{ fontSize: 16, color: '#451a03' }} />
+        </div>
+        <div className="comb-card rounded-2xl p-4 flex items-center gap-3">
+          <MapPin size={20} color="#d97706" />
+          <div className="flex-1">
+            <div className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>GPS Coords</div>
+            <div style={{ fontSize: 13, color: '#451a03' }}>
+              {gettingLocation ? 'Locating...' : coords ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}` : 'Will capture with photo'}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <button onClick={handleSave} disabled={!name.trim()}
+        className="honey-button w-full rounded-2xl py-4 mt-6 mono text-sm uppercase tracking-widest disabled:opacity-50"
+        style={{ color: '#fffbeb' }}>
+        Save Hive
+      </button>
+    </div>
+  );
+}
+
+/* ---------------- Settings ---------------- */
+function SettingsScreen({ settings, setSettings }) {
+  return (
+    <div className="px-6 pb-32">
+      <h2 style={{ fontSize: 28, fontWeight: 400, color: '#451a03', letterSpacing: '-0.02em', marginBottom: 24 }}>Settings</h2>
+
+      <div className="comb-card rounded-2xl p-5 mb-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03' }}>Beginner Mode</h4>
+            <p className="text-xs mt-1" style={{ color: '#78350f' }}>Show explanations and tips throughout the app</p>
+          </div>
+          <Toggle on={settings.beginnerMode} onClick={() => setSettings({ ...settings, beginnerMode: !settings.beginnerMode })} />
+        </div>
+      </div>
+
+      <div className="comb-card rounded-2xl p-5 mb-4">
+        <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03', marginBottom: 4 }}>About</h4>
+        <p className="text-xs" style={{ color: '#78350f' }}>Hive v0.1.0 · Built for Kim</p>
+        <p className="text-xs mt-2" style={{ color: '#a16207' }}>Updates arrive automatically when you open the app on Wi-Fi.</p>
+      </div>
+
+      <div className="comb-card rounded-2xl p-5">
+        <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03', marginBottom: 4 }}>Send Feedback</h4>
+        <p className="text-xs" style={{ color: '#78350f' }}>Tap the message icon at the top of any screen to share thoughts or report a problem.</p>
+      </div>
+    </div>
+  );
+}
+
+function Toggle({ on, onClick }) {
+  return (
+    <button onClick={onClick} className="w-12 h-7 rounded-full relative transition-colors"
+      style={{ background: on ? '#d97706' : 'rgba(180, 83, 9, 0.2)' }}>
+      <div className="absolute top-1 w-5 h-5 rounded-full bg-white transition-all" style={{ left: on ? 24 : 4 }} />
+    </button>
+  );
+}
+
+/* ---------------- Feedback Modal ---------------- */
+function FeedbackModal({ currentScreen, onClose, onSubmit }) {
+  const [message, setMessage] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+
+  const handleSubmit = () => {
+    if (!message.trim()) return;
+    onSubmit(message.trim());
+    setSubmitted(true);
+    setTimeout(onClose, 1500);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center p-4" style={{ background: 'rgba(69, 26, 3, 0.5)', backdropFilter: 'blur(4px)' }} onClick={onClose}>
+      <div className="w-full max-w-md rounded-3xl p-6" style={{ background: 'linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%)' }} onClick={(e) => e.stopPropagation()}>
+        {submitted ? (
+          <div className="text-center py-6">
+            <div className="w-16 h-16 mx-auto mb-4 rounded-full flex items-center justify-center" style={{ background: '#d97706' }}>
+              <Send size={28} color="#fffbeb" />
+            </div>
+            <h3 style={{ fontSize: 20, fontWeight: 500, color: '#451a03' }}>Thank you!</h3>
+            <p className="text-sm mt-1" style={{ color: '#78350f' }}>Your feedback is saved.</p>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center gap-2 mb-3">
+              <MessageCircle size={20} color="#d97706" />
+              <h3 style={{ fontSize: 20, fontWeight: 500, color: '#451a03' }}>Share feedback</h3>
+            </div>
+            <p className="text-sm mb-4" style={{ color: '#78350f' }}>
+              What's working, what's confusing, what's missing? Anything.
+            </p>
+            <textarea
+              value={message} onChange={(e) => setMessage(e.target.value)} autoFocus
+              placeholder="Type your feedback..." rows={5}
+              className="w-full bg-white outline-none border rounded-xl p-3 text-sm"
+              style={{ borderColor: 'rgba(180, 83, 9, 0.2)', color: '#451a03' }}
+            />
+            <p className="mono text-[10px] mt-2" style={{ color: '#a16207' }}>
+              Screen: {currentScreen} · Will be saved on this device
+            </p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={onClose} className="flex-1 rounded-2xl py-3 mono text-xs uppercase tracking-widest" style={{ background: 'rgba(180, 83, 9, 0.1)', color: '#92400e' }}>
+                Cancel
+              </button>
+              <button onClick={handleSubmit} className="honey-button flex-1 rounded-2xl py-3 mono text-xs uppercase tracking-widest" style={{ color: '#fffbeb' }}>
+                Send
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- Admin Panel (tap logo 5x) ---------------- */
+function AdminPanel({ feedback, hives, visits, onClearFeedback }) {
+  const exportData = () => {
+    const data = { feedback, hives, visits, exportedAt: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hive-export-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="px-6 pb-32">
+      <div className="flex items-center gap-2 mb-1">
+        <Shield size={20} color="#92400e" />
+        <h2 style={{ fontSize: 28, fontWeight: 400, color: '#451a03', letterSpacing: '-0.02em' }}>Admin</h2>
+      </div>
+      <p className="text-sm mb-6" style={{ color: '#78350f' }}>Hidden screen — feedback log and data export.</p>
+
+      <div className="grid grid-cols-3 gap-2 mb-6">
+        <div className="comb-card rounded-2xl p-3 text-center">
+          <div style={{ fontSize: 24, fontWeight: 600, color: '#451a03' }}>{hives.length}</div>
+          <div className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>Hives</div>
+        </div>
+        <div className="comb-card rounded-2xl p-3 text-center">
+          <div style={{ fontSize: 24, fontWeight: 600, color: '#451a03' }}>{visits.length}</div>
+          <div className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>Visits</div>
+        </div>
+        <div className="comb-card rounded-2xl p-3 text-center">
+          <div style={{ fontSize: 24, fontWeight: 600, color: '#451a03' }}>{feedback.length}</div>
+          <div className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>Feedback</div>
+        </div>
+      </div>
+
+      <div className="flex gap-2 mb-6">
+        <button onClick={exportData} className="flex-1 comb-card rounded-2xl py-3 flex items-center justify-center gap-2">
+          <Download size={16} color="#92400e" />
+          <span className="mono text-xs uppercase tracking-wider" style={{ color: '#92400e' }}>Export All</span>
+        </button>
+        {feedback.length > 0 && (
+          <button onClick={() => { if (confirm('Clear all feedback?')) onClearFeedback(); }}
+            className="comb-card rounded-2xl py-3 px-4 flex items-center justify-center gap-2">
+            <Trash2 size={16} color="#dc2626" />
+          </button>
+        )}
+      </div>
+
+      <h3 className="mono text-xs uppercase tracking-widest mb-3" style={{ color: '#92400e' }}>Feedback Log</h3>
+      {feedback.length === 0 ? (
+        <div className="comb-card rounded-2xl p-6 text-center text-sm" style={{ color: '#78350f' }}>
+          No feedback yet.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {[...feedback].reverse().map((fb) => (
+            <div key={fb.id} className="comb-card rounded-2xl p-4">
+              <div className="flex items-center justify-between mb-2">
+                <span className="mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full" style={{ background: 'rgba(217, 119, 6, 0.15)', color: '#92400e' }}>
+                  {fb.screen}
+                </span>
+                <span className="mono text-[10px]" style={{ color: '#a16207' }}>
+                  {new Date(fb.timestamp).toLocaleString()}
+                </span>
+              </div>
+              <p className="text-sm" style={{ color: '#451a03' }}>{fb.message}</p>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- Helpers ---------------- */
+function relativeTime(ts) {
+  const diff = Date.now() - ts;
+  const mins = Math.floor(diff / 60000);
+  const hrs = Math.floor(diff / 3600000);
+  const days = Math.floor(diff / 86400000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  if (hrs < 24) return `${hrs}h ago`;
+  if (days < 7) return `${days}d ago`;
+  return new Date(ts).toLocaleDateString();
+}
+
+function GlobalStyles() {
+  return (
+    <style>{`
+      @import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500&display=swap');
+      .mono { font-family: 'JetBrains Mono', monospace; }
+      .hex-pattern {
+        background-image:
+          radial-gradient(circle at 20px 20px, rgba(180, 83, 9, 0.06) 2px, transparent 2px),
+          radial-gradient(circle at 60px 60px, rgba(180, 83, 9, 0.04) 2px, transparent 2px);
+        background-size: 80px 80px;
+      }
+      .comb-card {
+        background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+        border: 1px solid rgba(180, 83, 9, 0.15);
+        box-shadow: 0 4px 20px rgba(180, 83, 9, 0.08), inset 0 1px 0 rgba(255,255,255,0.6);
+      }
+      .honey-button {
+        background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+        box-shadow: 0 4px 12px rgba(217, 119, 6, 0.35), inset 0 1px 0 rgba(255,255,255,0.3);
+      }
+      .honey-button:active { transform: translateY(1px); }
+      @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+      .float-anim { animation: float 3s ease-in-out infinite; }
+      .health-ring { background: conic-gradient(#d97706 var(--p), rgba(180, 83, 9, 0.15) 0); }
+    `}</style>
+  );
+}
