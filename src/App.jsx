@@ -66,7 +66,11 @@ export default function App() {
     setHives(prev => prev.filter(h => h.id !== hiveId));
     setVisits(prev => prev.filter(v => v.hiveId !== hiveId));
   };
-  const addVisit = (visit) => setVisits(prev => [...prev, { ...visit, id: `visit-${Date.now()}`, timestamp: Date.now() }]);
+  const addVisit = (visit) => setVisits(prev => [...prev, {
+    ...visit,
+    id: `visit-${Date.now()}`,
+    timestamp: visit.timestamp || Date.now()
+  }]);
   const submitFeedback = (message, screenContext) => {
     setFeedback(prev => [...prev, {
       id: `fb-${Date.now()}`,
@@ -74,7 +78,7 @@ export default function App() {
       screen: screenContext,
       timestamp: Date.now(),
       userAgent: navigator.userAgent,
-      version: '0.2.0'
+      version: '0.3.0'
     }]);
   };
 
@@ -277,43 +281,91 @@ function HiveCard({ hive, onClick }) {
 }
 
 /* ---------------- Health computation ---------------- */
+// Reads explicit visit checks first; falls back to keyword scanning of the note.
+// Returns { score: number | null, label, detail, signals: [...] }
 function computeHealth(visits) {
-  // No visits → null (we'll display "—" and explain)
-  if (!visits || visits.length === 0) return { score: null, label: 'No data yet', detail: 'Log a few visits and a health trend will appear here.' };
+  if (!visits || visits.length === 0) {
+    return { score: null, label: 'No data yet', detail: 'Log a few visits and a health trend will appear here.', signals: [] };
+  }
 
   const now = Date.now();
   const day = 86400000;
-  const recentVisits = visits.filter(v => now - v.timestamp < 60 * day);
+  // Visits are sorted newest-first. Weight the most recent visit more.
+  const sorted = [...visits].sort((a, b) => b.timestamp - a.timestamp);
+  const recentVisits = sorted.filter(v => now - v.timestamp < 60 * day);
 
-  // Base from recency
-  const daysSinceLast = (now - visits[0].timestamp) / day;
-  let score = 100;
-  if (daysSinceLast > 30) score -= 30;
-  else if (daysSinceLast > 14) score -= 15;
-  else if (daysSinceLast > 7) score -= 5;
+  // Helper: read a check from explicit field, or infer from note keywords
+  const checkSignal = (visit, field, positiveRe, negativeRe) => {
+    if (visit.checks && visit.checks[field] !== undefined && visit.checks[field] !== null) {
+      return visit.checks[field]; // 'yes' | 'no' | 'unsure'
+    }
+    const note = visit.note || '';
+    if (negativeRe && negativeRe.test(note)) return 'no';
+    if (positiveRe && positiveRe.test(note)) return 'yes';
+    return null; // unknown
+  };
 
-  // Recent treatments are good
-  const treatments = recentVisits.filter(v => v.type === 'treatment').length;
-  if (treatments > 0) score += 5;
+  // Look at the most recent visit's signals (weighted highest)
+  const latest = sorted[0];
+  const signals = [];
+  let score = 80; // neutral starting point — proven by visits, not assumed perfect
 
-  // Inspections in last 30 days are good
-  const inspections = recentVisits.filter(v => v.type === 'inspection').length;
-  if (inspections >= 2) score += 5;
-  else if (inspections === 0 && visits.length > 1) score -= 10;
+  // QUEEN — biggest factor
+  const queen = checkSignal(latest, 'queen',
+    /queen (spotted|seen|present|laying|marked)|spotted (the |a )?queen|saw (the |a )?queen/i,
+    /no queen|queenless|queen cells?|without (a )?queen|missing queen|queen (gone|dead|failing)/i
+  );
+  if (queen === 'yes') { score += 15; signals.push({ kind: 'good', text: 'Queen confirmed present' }); }
+  else if (queen === 'no') { score -= 35; signals.push({ kind: 'bad', text: 'Queen not seen or queenless signs' }); }
 
-  // Concerning keywords in notes drop score
-  const concernWords = /queenless|defensive|aggressive|mites|disease|swarm|absconded|weak|dwindling|robbing/i;
-  const concerning = recentVisits.filter(v => concernWords.test(v.note || '')).length;
-  score -= concerning * 15;
+  // BROOD
+  const brood = checkSignal(latest, 'brood',
+    /brood|eggs|larvae|capped cells/i,
+    /no brood|broodless|spotty brood/i
+  );
+  if (brood === 'yes') { score += 10; signals.push({ kind: 'good', text: 'Brood present' }); }
+  else if (brood === 'no') { score -= 15; signals.push({ kind: 'bad', text: 'No brood seen' }); }
 
-  score = Math.max(20, Math.min(100, score));
+  // HONEY / COMB PROGRESS
+  const progress = checkSignal(latest, 'progress',
+    /comb (build ?out|building|drawing)|honey|capped honey|drawn (out )?comb|building out/i,
+    null
+  );
+  if (progress === 'yes') { score += 10; signals.push({ kind: 'good', text: 'Comb or honey progress' }); }
 
-  let label = 'Looking strong';
-  let detail = 'Your recent visit cadence and notes look healthy.';
-  if (score < 50) { label = 'Needs attention'; detail = 'Recent visits flagged concerns. Consider a thorough inspection.'; }
-  else if (score < 75) { label = 'Worth a closer look'; detail = 'Some signals suggest checking in soon.'; }
+  // CALM TEMPERAMENT (yes = calm = good)
+  const calm = checkSignal(latest, 'calm',
+    /calm|gentle|docile/i,
+    /defensive|aggressive|angry|stung|stings|hot hive|mean/i
+  );
+  if (calm === 'yes') { score += 3; signals.push({ kind: 'good', text: 'Calm temperament' }); }
+  else if (calm === 'no') { score -= 8; signals.push({ kind: 'bad', text: 'Defensive behavior' }); }
 
-  return { score: Math.round(score), label, detail };
+  // PESTS / DISEASE (yes = pests present = bad)
+  // For keyword fallback, finding pest words means yes (pests present), so they go in positiveRe.
+  const pests = checkSignal(latest, 'pests',
+    /mites|varroa|hive beetle|wax moth|foulbrood|chalkbrood|nosema|robbing|absconded/i,
+    null
+  );
+  if (pests === 'yes') { score -= 25; signals.push({ kind: 'bad', text: 'Pest or disease signs' }); }
+
+  // VISIT RECENCY (smaller factor than before since explicit checks now drive most of the score)
+  const daysSinceLast = (now - latest.timestamp) / day;
+  if (daysSinceLast > 30) { score -= 10; signals.push({ kind: 'neutral', text: `Last visit ${Math.round(daysSinceLast)} days ago` }); }
+  else if (daysSinceLast > 14) score -= 5;
+
+  // CONSISTENCY — multiple recent visits is good
+  if (recentVisits.length >= 3) score += 5;
+
+  score = Math.max(15, Math.min(100, Math.round(score)));
+
+  let label, detail;
+  if (score >= 80) { label = 'Looking strong'; detail = 'Recent signs point to a thriving hive.'; }
+  else if (score >= 60) { label = 'Doing okay'; detail = 'Some good signs, some to watch.'; }
+  else if (score >= 40) { label = 'Worth a closer look'; detail = 'A few signals suggest checking in soon.'; }
+  else { label = 'Needs attention'; detail = 'Recent visits flagged concerns. A thorough inspection is wise.'; }
+
+  return { score, label, detail, signals };
 }
 
 /* ---------------- Hive Detail ---------------- */
@@ -339,26 +391,42 @@ function HiveDetail({ hive, visits, onAddVisit, onUpdateHive, onDeleteHive }) {
         </div>
       </div>
 
-      <div className="comb-card rounded-2xl p-5 mb-4 flex items-center gap-5">
-        {health.score !== null ? (
-          <div className="w-20 h-20 rounded-full flex items-center justify-center health-ring shrink-0" style={{ '--p': `${health.score * 3.6}deg` }}>
-            <div className="w-16 h-16 rounded-full bg-amber-50 flex flex-col items-center justify-center">
-              <span style={{ fontSize: 22, fontWeight: 600, color: '#451a03' }}>{health.score}</span>
-              <span className="mono text-[9px]" style={{ color: '#92400e' }}>HEALTH</span>
+      <div className="comb-card rounded-2xl p-5 mb-4">
+        <div className="flex items-center gap-5">
+          {health.score !== null ? (
+            <div className="w-20 h-20 rounded-full flex items-center justify-center health-ring shrink-0" style={{ '--p': `${health.score * 3.6}deg` }}>
+              <div className="w-16 h-16 rounded-full bg-amber-50 flex flex-col items-center justify-center">
+                <span style={{ fontSize: 22, fontWeight: 600, color: '#451a03' }}>{health.score}</span>
+                <span className="mono text-[9px]" style={{ color: '#92400e' }}>HEALTH</span>
+              </div>
             </div>
+          ) : (
+            <div className="w-20 h-20 rounded-full flex items-center justify-center shrink-0" style={{ background: 'rgba(180, 83, 9, 0.12)' }}>
+              <div className="w-16 h-16 rounded-full bg-amber-50 flex flex-col items-center justify-center">
+                <span style={{ fontSize: 22, fontWeight: 400, color: '#92400e' }}>—</span>
+                <span className="mono text-[9px]" style={{ color: '#92400e' }}>HEALTH</span>
+              </div>
+            </div>
+          )}
+          <div className="flex-1 min-w-0">
+            <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03' }}>{health.label}</h4>
+            <p className="text-xs mt-1" style={{ color: '#78350f' }}>{health.detail}</p>
           </div>
-        ) : (
-          <div className="w-20 h-20 rounded-full flex items-center justify-center shrink-0" style={{ background: 'rgba(180, 83, 9, 0.12)' }}>
-            <div className="w-16 h-16 rounded-full bg-amber-50 flex flex-col items-center justify-center">
-              <span style={{ fontSize: 22, fontWeight: 400, color: '#92400e' }}>—</span>
-              <span className="mono text-[9px]" style={{ color: '#92400e' }}>HEALTH</span>
-            </div>
+        </div>
+
+        {health.signals && health.signals.length > 0 && (
+          <div className="mt-4 pt-4 border-t flex flex-wrap gap-1.5" style={{ borderColor: 'rgba(180, 83, 9, 0.15)' }}>
+            {health.signals.map((s, i) => (
+              <span key={i} className="text-[11px] px-2 py-1 rounded-full inline-flex items-center gap-1"
+                style={{
+                  background: s.kind === 'good' ? 'rgba(22, 163, 74, 0.12)' : s.kind === 'bad' ? 'rgba(220, 38, 38, 0.12)' : 'rgba(180, 83, 9, 0.1)',
+                  color: s.kind === 'good' ? '#15803d' : s.kind === 'bad' ? '#b91c1c' : '#92400e'
+                }}>
+                {s.kind === 'good' ? '✓' : s.kind === 'bad' ? '!' : '·'} {s.text}
+              </span>
+            ))}
           </div>
         )}
-        <div className="flex-1 min-w-0">
-          <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03' }}>{health.label}</h4>
-          <p className="text-xs mt-1" style={{ color: '#78350f' }}>{health.detail}</p>
-        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 mb-4">
@@ -397,9 +465,24 @@ function HiveDetail({ hive, visits, onAddVisit, onUpdateHive, onDeleteHive }) {
                   <span className="mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full" style={{ background: 'rgba(217, 119, 6, 0.15)', color: '#92400e' }}>
                     {v.type}
                   </span>
-                  <span className="mono text-[10px]" style={{ color: '#a16207' }}>{relativeTime(v.timestamp)}</span>
+                  <div className="text-right">
+                    <div className="mono text-[10px]" style={{ color: '#451a03' }}>{new Date(v.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>
+                    <div className="mono text-[9px]" style={{ color: '#a16207' }}>{relativeTime(v.timestamp)}</div>
+                  </div>
                 </div>
-                <p className="text-sm mt-1" style={{ color: '#451a03' }}>{v.note}</p>
+                {v.note && <p className="text-sm mt-1" style={{ color: '#451a03' }}>{v.note}</p>}
+                {v.checks && Object.values(v.checks).some(x => x) && (
+                  <div className="flex flex-wrap gap-1 mt-2">
+                    {v.checks.queen === 'yes' && <CheckChip color="good">Queen ✓</CheckChip>}
+                    {v.checks.queen === 'no' && <CheckChip color="bad">No queen</CheckChip>}
+                    {v.checks.brood === 'yes' && <CheckChip color="good">Brood ✓</CheckChip>}
+                    {v.checks.brood === 'no' && <CheckChip color="bad">No brood</CheckChip>}
+                    {v.checks.progress === 'yes' && <CheckChip color="good">Progress ✓</CheckChip>}
+                    {v.checks.calm === 'yes' && <CheckChip color="good">Calm</CheckChip>}
+                    {v.checks.calm === 'no' && <CheckChip color="bad">Defensive</CheckChip>}
+                    {v.checks.pests === 'yes' && <CheckChip color="bad">Pests</CheckChip>}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -454,6 +537,18 @@ function StatCard({ icon: Icon, label, value }) {
   );
 }
 
+function CheckChip({ color, children }) {
+  const styles = {
+    good: { bg: 'rgba(22, 163, 74, 0.12)', fg: '#15803d' },
+    bad: { bg: 'rgba(220, 38, 38, 0.12)', fg: '#b91c1c' }
+  };
+  const s = styles[color] || styles.good;
+  return (
+    <span className="text-[10px] mono uppercase tracking-wider px-2 py-0.5 rounded-full"
+      style={{ background: s.bg, color: s.fg }}>{children}</span>
+  );
+}
+
 function EditableStat({ icon: Icon, label, value, editing, onEdit, onCancel, onSave, placeholder }) {
   const [draft, setDraft] = useState(value || '');
   useEffect(() => { setDraft(value || ''); }, [value, editing]);
@@ -499,10 +594,61 @@ function EditableStat({ icon: Icon, label, value, editing, onEdit, onCancel, onS
 function VisitForm({ onSave, onCancel }) {
   const [type, setType] = useState('inspection');
   const [note, setNote] = useState('');
+  // Default to today, formatted for <input type="datetime-local">
+  const localNow = () => {
+    const d = new Date();
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    return d.toISOString().slice(0, 16);
+  };
+  const [when, setWhen] = useState(localNow());
+  // Checks: null = not answered, 'yes' / 'no' / 'unsure'
+  const [checks, setChecks] = useState({
+    queen: null, brood: null, progress: null, calm: null, pests: null
+  });
+
+  const setCheck = (field, value) => {
+    setChecks(c => ({ ...c, [field]: c[field] === value ? null : value }));
+  };
+
+  const handleSave = () => {
+    if (!note.trim() && Object.values(checks).every(v => v === null)) return;
+    const timestamp = when ? new Date(when).getTime() : Date.now();
+    onSave({ type, note: note.trim(), timestamp, checks });
+  };
+
+  const checkRow = (field, label, posLabel = 'Yes', negLabel = 'No') => (
+    <div className="flex items-center justify-between py-1.5">
+      <span className="text-xs" style={{ color: '#451a03' }}>{label}</span>
+      <div className="flex gap-1">
+        {[
+          { v: 'yes', text: posLabel, c: '#16a34a' },
+          { v: 'no', text: negLabel, c: '#dc2626' },
+          { v: 'unsure', text: '?', c: '#92400e' }
+        ].map(({ v, text, c }) => (
+          <button key={v} onClick={() => setCheck(field, v)}
+            className="text-[10px] mono uppercase px-2.5 py-1 rounded-full tracking-wider"
+            style={{
+              background: checks[field] === v ? c : 'rgba(180, 83, 9, 0.08)',
+              color: checks[field] === v ? '#fffbeb' : '#92400e'
+            }}>{text}</button>
+        ))}
+      </div>
+    </div>
+  );
 
   return (
     <div className="comb-card rounded-2xl p-5">
       <h4 className="mono text-xs uppercase tracking-widest mb-3" style={{ color: '#92400e' }}>New Visit</h4>
+
+      {/* Date picker */}
+      <div className="mb-3">
+        <label className="mono text-[10px] uppercase tracking-wider block mb-1" style={{ color: '#92400e' }}>When</label>
+        <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)}
+          className="w-full bg-amber-50 rounded-lg px-3 py-2 outline-none border text-sm"
+          style={{ borderColor: 'rgba(180, 83, 9, 0.2)', color: '#451a03' }} />
+      </div>
+
+      {/* Type chips */}
       <div className="flex flex-wrap gap-2 mb-3">
         {['inspection', 'observation', 'treatment', 'harvest'].map((t) => (
           <button key={t} onClick={() => setType(t)}
@@ -513,10 +659,23 @@ function VisitForm({ onSave, onCancel }) {
             }}>{t}</button>
         ))}
       </div>
+
+      {/* State checks — only show for inspections, since they don't fit other visit types */}
+      {type === 'inspection' && (
+        <div className="mb-3 pb-3 border-b" style={{ borderColor: 'rgba(180, 83, 9, 0.15)' }}>
+          <p className="mono text-[10px] uppercase tracking-wider mb-2" style={{ color: '#92400e' }}>Quick checks (optional)</p>
+          {checkRow('queen', 'Queen seen?')}
+          {checkRow('brood', 'Brood or eggs?')}
+          {checkRow('progress', 'Comb / honey progress?')}
+          {checkRow('calm', 'Calm temperament?')}
+          {checkRow('pests', 'Pests or disease?')}
+        </div>
+      )}
+
       <textarea
         value={note}
         onChange={(e) => setNote(e.target.value)}
-        placeholder="What did you observe?"
+        placeholder="Notes about this visit..."
         rows={3}
         className="w-full bg-transparent outline-none border rounded-xl p-3 text-sm"
         style={{ borderColor: 'rgba(180, 83, 9, 0.2)', color: '#451a03' }}
@@ -525,7 +684,7 @@ function VisitForm({ onSave, onCancel }) {
         <button onClick={onCancel} className="flex-1 rounded-2xl py-3 mono text-xs uppercase tracking-widest" style={{ background: 'rgba(180, 83, 9, 0.1)', color: '#92400e' }}>
           Cancel
         </button>
-        <button onClick={() => note.trim() && onSave({ type, note })} className="honey-button flex-1 rounded-2xl py-3 mono text-xs uppercase tracking-widest" style={{ color: '#fffbeb' }}>
+        <button onClick={handleSave} className="honey-button flex-1 rounded-2xl py-3 mono text-xs uppercase tracking-widest" style={{ color: '#fffbeb' }}>
           Save
         </button>
       </div>
@@ -798,7 +957,7 @@ function SettingsScreen({ settings, setSettings }) {
 
       <div className="comb-card rounded-2xl p-5 mb-4">
         <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03', marginBottom: 4 }}>About</h4>
-        <p className="text-xs" style={{ color: '#78350f' }}>Hive v0.2.0 · Built for Kim</p>
+        <p className="text-xs" style={{ color: '#78350f' }}>Hive v0.3.0 · Built for Kim</p>
         <p className="text-xs mt-2" style={{ color: '#a16207' }}>Updates arrive automatically when you open the app on Wi-Fi.</p>
       </div>
 
