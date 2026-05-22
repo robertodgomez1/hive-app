@@ -78,7 +78,7 @@ export default function App() {
       screen: screenContext,
       timestamp: Date.now(),
       userAgent: navigator.userAgent,
-      version: '0.3.0'
+      version: '0.4.0'
     }]);
   };
 
@@ -280,92 +280,161 @@ function HiveCard({ hive, onClick }) {
   );
 }
 
+/* ---------------- Inspection schema (single source of truth) ---------------- */
+// "yes" always = the answer to the question is yes
+const INSPECTION_FIELDS = [
+  // QUEEN & BROOD
+  { key: 'queen', section: 'Queen & Brood', question: 'Queen seen?',
+    yesText: 'Queen confirmed', noText: 'Queen not seen',
+    yesScore: 18, noScore: -35,
+    posRe: /queen (spotted|seen|present|laying|marked)|spotted (the |a )?queen|saw (the |a )?queen/i,
+    negRe: /no queen|queenless|queen cells?|without (a )?queen|missing queen|queen (gone|dead|failing)/i },
+
+  { key: 'eggs', section: 'Queen & Brood', question: 'Fresh eggs visible?',
+    yesText: 'Eggs present', noText: 'No eggs',
+    yesScore: 10, noScore: -10,
+    posRe: /eggs/i, negRe: /no eggs/i },
+
+  { key: 'brood', section: 'Queen & Brood', question: 'Brood present?',
+    yesText: 'Brood present', noText: 'No brood',
+    yesScore: 8, noScore: -15,
+    posRe: /brood|larvae|capped cells/i, negRe: /no brood|broodless/i },
+
+  { key: 'broodPattern', section: 'Queen & Brood', question: 'Brood pattern looks solid?',
+    yesText: 'Solid brood pattern', noText: 'Spotty brood pattern',
+    yesScore: 5, noScore: -10,
+    posRe: /solid (brood )?pattern|tight pattern/i, negRe: /spotty|patchy|shotgun pattern/i },
+
+  { key: 'swarmCells', section: 'Queen & Brood', question: 'Swarm or supersedure cells?',
+    yesText: 'Swarm/supersedure cells', noText: 'No swarm cells',
+    yesScore: -12, noScore: 3,
+    posRe: /swarm cells?|supersedure cells?/i, negRe: null },
+
+  // POPULATION & BEHAVIOR
+  { key: 'population', section: 'Population & Behavior', question: 'Strong population?',
+    yesText: 'Strong population', noText: 'Weak / dwindling population',
+    yesScore: 8, noScore: -15,
+    posRe: /strong|booming|populous|covering frames/i, negRe: /weak|dwindling|sparse population/i },
+
+  { key: 'calm', section: 'Population & Behavior', question: 'Calm temperament?',
+    yesText: 'Calm temperament', noText: 'Defensive behavior',
+    yesScore: 3, noScore: -8,
+    posRe: /calm|gentle|docile/i, negRe: /defensive|aggressive|angry|stung|stings|hot hive|mean/i },
+
+  // STORES & STRUCTURE
+  { key: 'progress', section: 'Stores & Structure', question: 'Comb or honey progress?',
+    yesText: 'Comb / honey progress', noText: 'No visible progress',
+    yesScore: 8, noScore: -5,
+    posRe: /comb (build ?out|building|drawing)|honey|capped honey|drawn (out )?comb|building out/i, negRe: null },
+
+  { key: 'foodStores', section: 'Stores & Structure', question: 'Adequate food stores?',
+    yesText: 'Adequate food stores', noText: 'Low on food',
+    yesScore: 6, noScore: -12,
+    posRe: /full of honey|heavy with stores|plenty of (honey|food)/i, negRe: /low (on )?(food|stores)|light|empty/i },
+
+  { key: 'needSpace', section: 'Stores & Structure', question: 'Need more space?',
+    yesText: 'Needs more space', noText: 'Space adequate',
+    yesScore: -3, noScore: 3,
+    posRe: /add (super|box)|need (more )?space|backfilling|honey bound/i, negRe: null },
+
+  // HEALTH
+  { key: 'pests', section: 'Health', question: 'Pests or disease signs?',
+    yesText: 'Pest or disease signs', noText: 'No pest signs',
+    yesScore: -25, noScore: 5,
+    posRe: /mites|varroa|hive beetle|wax moth|foulbrood|chalkbrood|nosema|robbing|absconded/i, negRe: null },
+
+  { key: 'mites', section: 'Health', question: 'Mite count under threshold?',
+    yesText: 'Mite count under threshold', noText: 'Mite count concerning',
+    yesScore: 5, noScore: -15,
+    posRe: /low mite|mites low|under threshold/i, negRe: /high mite|mite (count )?(high|over)/i }
+];
+
 /* ---------------- Health computation ---------------- */
-// Reads explicit visit checks first; falls back to keyword scanning of the note.
-// Returns { score: number | null, label, detail, signals: [...] }
+// Kim's rule: scores can go high, but don't *assume* perfection from limited data.
+// We score what we know. Confidence is reported separately so the score has context.
 function computeHealth(visits) {
   if (!visits || visits.length === 0) {
-    return { score: null, label: 'No data yet', detail: 'Log a few visits and a health trend will appear here.', signals: [] };
+    return { score: null, label: 'No data yet', detail: 'Log a few visits and a health trend will appear here.', signals: [], confidence: 0, knownFields: 0, totalFields: INSPECTION_FIELDS.length };
   }
 
   const now = Date.now();
   const day = 86400000;
-  // Visits are sorted newest-first. Weight the most recent visit more.
   const sorted = [...visits].sort((a, b) => b.timestamp - a.timestamp);
   const recentVisits = sorted.filter(v => now - v.timestamp < 60 * day);
 
-  // Helper: read a check from explicit field, or infer from note keywords
-  const checkSignal = (visit, field, positiveRe, negativeRe) => {
-    if (visit.checks && visit.checks[field] !== undefined && visit.checks[field] !== null) {
-      return visit.checks[field]; // 'yes' | 'no' | 'unsure'
+  const checkSignal = (visit, field) => {
+    if (visit.checks && visit.checks[field.key] !== undefined && visit.checks[field.key] !== null && visit.checks[field.key] !== 'unsure') {
+      return visit.checks[field.key];
     }
     const note = visit.note || '';
-    if (negativeRe && negativeRe.test(note)) return 'no';
-    if (positiveRe && positiveRe.test(note)) return 'yes';
-    return null; // unknown
+    if (field.negRe && field.negRe.test(note)) return 'no';
+    if (field.posRe && field.posRe.test(note)) return 'yes';
+    return null;
   };
 
-  // Look at the most recent visit's signals (weighted highest)
   const latest = sorted[0];
   const signals = [];
-  let score = 80; // neutral starting point — proven by visits, not assumed perfect
+  let positiveSum = 0;
+  let negativeSum = 0;
+  let positiveMax = 0;  // sum of yesScore where yesScore > 0
+  let negativeMax = 0;  // sum of |noScore| where noScore < 0 (the max possible negative)
+  let knownFields = 0;
 
-  // QUEEN — biggest factor
-  const queen = checkSignal(latest, 'queen',
-    /queen (spotted|seen|present|laying|marked)|spotted (the |a )?queen|saw (the |a )?queen/i,
-    /no queen|queenless|queen cells?|without (a )?queen|missing queen|queen (gone|dead|failing)/i
-  );
-  if (queen === 'yes') { score += 15; signals.push({ kind: 'good', text: 'Queen confirmed present' }); }
-  else if (queen === 'no') { score -= 35; signals.push({ kind: 'bad', text: 'Queen not seen or queenless signs' }); }
+  INSPECTION_FIELDS.forEach(field => {
+    const ans = checkSignal(latest, field);
+    if (ans === 'yes') {
+      knownFields++;
+      if (field.yesScore > 0) {
+        positiveSum += field.yesScore;
+        positiveMax += field.yesScore;
+        signals.push({ kind: 'good', text: field.yesText });
+      } else if (field.yesScore < 0) {
+        negativeSum += -field.yesScore;
+        negativeMax += -field.yesScore;
+        signals.push({ kind: 'bad', text: field.yesText });
+      }
+    } else if (ans === 'no') {
+      knownFields++;
+      if (field.noScore > 0) {
+        positiveSum += field.noScore;
+        positiveMax += field.noScore;
+        signals.push({ kind: 'good', text: field.noText });
+      } else if (field.noScore < 0) {
+        negativeSum += -field.noScore;
+        negativeMax += -field.noScore;
+        signals.push({ kind: 'bad', text: field.noText });
+      }
+    }
+  });
 
-  // BROOD
-  const brood = checkSignal(latest, 'brood',
-    /brood|eggs|larvae|capped cells/i,
-    /no brood|broodless|spotty brood/i
-  );
-  if (brood === 'yes') { score += 10; signals.push({ kind: 'good', text: 'Brood present' }); }
-  else if (brood === 'no') { score -= 15; signals.push({ kind: 'bad', text: 'No brood seen' }); }
+  // Each side proportionally: positives raise score, negatives lower it.
+  // But positives are also scaled by coverage — answering 3 fields all-positive
+  // shouldn't earn a perfect score, because we haven't checked the other 9.
+  // Negatives aren't scaled down — a bad sign is a bad sign regardless of coverage.
+  let score = 50;
+  const coverage = knownFields / INSPECTION_FIELDS.length;
+  if (positiveMax > 0) score += (positiveSum / positiveMax) * 50 * coverage;
+  if (negativeMax > 0) score -= (negativeSum / negativeMax) * 50;
 
-  // HONEY / COMB PROGRESS
-  const progress = checkSignal(latest, 'progress',
-    /comb (build ?out|building|drawing)|honey|capped honey|drawn (out )?comb|building out/i,
-    null
-  );
-  if (progress === 'yes') { score += 10; signals.push({ kind: 'good', text: 'Comb or honey progress' }); }
-
-  // CALM TEMPERAMENT (yes = calm = good)
-  const calm = checkSignal(latest, 'calm',
-    /calm|gentle|docile/i,
-    /defensive|aggressive|angry|stung|stings|hot hive|mean/i
-  );
-  if (calm === 'yes') { score += 3; signals.push({ kind: 'good', text: 'Calm temperament' }); }
-  else if (calm === 'no') { score -= 8; signals.push({ kind: 'bad', text: 'Defensive behavior' }); }
-
-  // PESTS / DISEASE (yes = pests present = bad)
-  // For keyword fallback, finding pest words means yes (pests present), so they go in positiveRe.
-  const pests = checkSignal(latest, 'pests',
-    /mites|varroa|hive beetle|wax moth|foulbrood|chalkbrood|nosema|robbing|absconded/i,
-    null
-  );
-  if (pests === 'yes') { score -= 25; signals.push({ kind: 'bad', text: 'Pest or disease signs' }); }
-
-  // VISIT RECENCY (smaller factor than before since explicit checks now drive most of the score)
+  // Visit recency
   const daysSinceLast = (now - latest.timestamp) / day;
-  if (daysSinceLast > 30) { score -= 10; signals.push({ kind: 'neutral', text: `Last visit ${Math.round(daysSinceLast)} days ago` }); }
-  else if (daysSinceLast > 14) score -= 5;
+  if (daysSinceLast > 30) { score -= 8; signals.push({ kind: 'neutral', text: `Last visit ${Math.round(daysSinceLast)} days ago` }); }
+  else if (daysSinceLast > 14) score -= 4;
 
-  // CONSISTENCY — multiple recent visits is good
-  if (recentVisits.length >= 3) score += 5;
+  // Consistency bonus
+  const inspections = recentVisits.filter(v => v.type === 'inspection').length;
+  if (inspections >= 3) score += 3;
 
-  score = Math.max(15, Math.min(100, Math.round(score)));
+  score = Math.max(10, Math.min(100, Math.round(score)));
+  const confidence = knownFields / INSPECTION_FIELDS.length;
 
   let label, detail;
-  if (score >= 80) { label = 'Looking strong'; detail = 'Recent signs point to a thriving hive.'; }
-  else if (score >= 60) { label = 'Doing okay'; detail = 'Some good signs, some to watch.'; }
-  else if (score >= 40) { label = 'Worth a closer look'; detail = 'A few signals suggest checking in soon.'; }
-  else { label = 'Needs attention'; detail = 'Recent visits flagged concerns. A thorough inspection is wise.'; }
+  if (score >= 85) { label = 'Looking strong'; detail = 'Strong positive signals across the board.'; }
+  else if (score >= 70) { label = 'Doing well'; detail = 'Good signs overall, with some areas to watch.'; }
+  else if (score >= 50) { label = 'Worth a closer look'; detail = 'Mixed signals — some concerns to address.'; }
+  else { label = 'Needs attention'; detail = 'Multiple flags in the recent inspection. Plan to intervene.'; }
 
-  return { score, label, detail, signals };
+  return { score, label, detail, signals, confidence, knownFields, totalFields: INSPECTION_FIELDS.length };
 }
 
 /* ---------------- Hive Detail ---------------- */
@@ -411,6 +480,11 @@ function HiveDetail({ hive, visits, onAddVisit, onUpdateHive, onDeleteHive }) {
           <div className="flex-1 min-w-0">
             <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03' }}>{health.label}</h4>
             <p className="text-xs mt-1" style={{ color: '#78350f' }}>{health.detail}</p>
+            {health.knownFields > 0 && (
+              <p className="mono text-[10px] mt-1.5" style={{ color: '#a16207' }}>
+                Based on {health.knownFields} of {health.totalFields} checks
+              </p>
+            )}
           </div>
         </div>
 
@@ -428,6 +502,8 @@ function HiveDetail({ hive, visits, onAddVisit, onUpdateHive, onDeleteHive }) {
           </div>
         )}
       </div>
+
+      {visits.length > 0 && <AdvisorCard hive={hive} visits={visits} health={health} />}
 
       <div className="grid grid-cols-2 gap-3 mb-4">
         <EditableStat
@@ -471,16 +547,16 @@ function HiveDetail({ hive, visits, onAddVisit, onUpdateHive, onDeleteHive }) {
                   </div>
                 </div>
                 {v.note && <p className="text-sm mt-1" style={{ color: '#451a03' }}>{v.note}</p>}
-                {v.checks && Object.values(v.checks).some(x => x) && (
+                {v.checks && Object.values(v.checks).some(x => x && x !== 'unsure') && (
                   <div className="flex flex-wrap gap-1 mt-2">
-                    {v.checks.queen === 'yes' && <CheckChip color="good">Queen ✓</CheckChip>}
-                    {v.checks.queen === 'no' && <CheckChip color="bad">No queen</CheckChip>}
-                    {v.checks.brood === 'yes' && <CheckChip color="good">Brood ✓</CheckChip>}
-                    {v.checks.brood === 'no' && <CheckChip color="bad">No brood</CheckChip>}
-                    {v.checks.progress === 'yes' && <CheckChip color="good">Progress ✓</CheckChip>}
-                    {v.checks.calm === 'yes' && <CheckChip color="good">Calm</CheckChip>}
-                    {v.checks.calm === 'no' && <CheckChip color="bad">Defensive</CheckChip>}
-                    {v.checks.pests === 'yes' && <CheckChip color="bad">Pests</CheckChip>}
+                    {INSPECTION_FIELDS.map(f => {
+                      const ans = v.checks[f.key];
+                      if (!ans || ans === 'unsure') return null;
+                      const text = ans === 'yes' ? f.yesText : f.noText;
+                      const score = ans === 'yes' ? f.yesScore : f.noScore;
+                      const kind = score > 0 ? 'good' : score < 0 ? 'bad' : 'good';
+                      return <CheckChip key={f.key} color={kind}>{text}</CheckChip>;
+                    })}
                   </div>
                 )}
               </div>
@@ -533,6 +609,136 @@ function StatCard({ icon: Icon, label, value }) {
       <Icon size={16} color="#d97706" className="mb-2" />
       <div className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>{label}</div>
       <div style={{ fontSize: 14, color: '#451a03', fontWeight: 500, marginTop: 4 }}>{value}</div>
+    </div>
+  );
+}
+
+function AdvisorCard({ hive, visits, health }) {
+  const [advice, setAdvice] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [generatedAt, setGeneratedAt] = useState(null);
+
+  const fetchAdvice = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/advise', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hive, visits: visits.slice(0, 5), health })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setAdvice(data.advice);
+      setGeneratedAt(data.generatedAt);
+    } catch (e) {
+      setError(e.message || 'Could not get advice');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Don't auto-fetch — let Kim decide. Each call is a real API cost.
+  if (!advice && !loading && !error) {
+    return (
+      <button onClick={fetchAdvice}
+        className="w-full comb-card rounded-2xl p-5 mb-4 text-left flex items-center gap-4">
+        <div className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0"
+          style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)' }}>
+          <Sparkles size={24} color="#fffbeb" />
+        </div>
+        <div className="flex-1">
+          <h4 style={{ fontSize: 15, fontWeight: 500, color: '#451a03' }}>Get an expert read</h4>
+          <p className="text-xs mt-0.5" style={{ color: '#78350f' }}>
+            AI-generated assessment and next moves based on your visit notes.
+          </p>
+        </div>
+      </button>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="comb-card rounded-2xl p-5 mb-4 flex items-center gap-3">
+        <Sparkles size={20} color="#d97706" className="animate-pulse" />
+        <p className="text-sm italic" style={{ color: '#78350f' }}>Thinking through your hive...</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="comb-card rounded-2xl p-5 mb-4">
+        <div className="flex items-center gap-2 mb-2">
+          <AlertCircle size={16} color="#dc2626" />
+          <span className="mono text-[10px] uppercase tracking-wider" style={{ color: '#dc2626' }}>Advisor unavailable</span>
+        </div>
+        <p className="text-xs mb-3" style={{ color: '#78350f' }}>{error}</p>
+        <button onClick={fetchAdvice}
+          className="text-xs mono uppercase tracking-wider px-3 py-1.5 rounded-full"
+          style={{ background: 'rgba(217, 119, 6, 0.15)', color: '#92400e' }}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+
+  const priorityColor = { high: '#dc2626', medium: '#d97706', low: '#16a34a' };
+
+  return (
+    <div className="comb-card rounded-2xl p-5 mb-4">
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <Sparkles size={16} color="#d97706" />
+          <span className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>Advisor</span>
+        </div>
+        <button onClick={fetchAdvice} className="mono text-[10px] uppercase tracking-wider" style={{ color: '#a16207' }}>
+          Refresh
+        </button>
+      </div>
+
+      {advice.assessment && (
+        <p className="text-sm mb-4" style={{ color: '#451a03', lineHeight: 1.5 }}>{advice.assessment}</p>
+      )}
+
+      {advice.recommendations && advice.recommendations.length > 0 && (
+        <div className="mb-4">
+          <p className="mono text-[10px] uppercase tracking-wider mb-2" style={{ color: '#92400e' }}>Next moves</p>
+          <div className="space-y-2">
+            {advice.recommendations.map((r, i) => (
+              <div key={i} className="rounded-xl p-3" style={{ background: 'rgba(254, 243, 199, 0.6)', borderLeft: `3px solid ${priorityColor[r.priority] || '#d97706'}` }}>
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="mono text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded"
+                    style={{ background: priorityColor[r.priority] || '#d97706', color: '#fffbeb' }}>
+                    {r.priority || 'medium'}
+                  </span>
+                  {r.when && <span className="mono text-[10px]" style={{ color: '#a16207' }}>{r.when}</span>}
+                </div>
+                <p className="text-sm font-medium" style={{ color: '#451a03' }}>{r.action}</p>
+                {r.why && <p className="text-xs mt-1" style={{ color: '#78350f' }}>{r.why}</p>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {advice.concerns && advice.concerns.length > 0 && (
+        <div>
+          <p className="mono text-[10px] uppercase tracking-wider mb-2" style={{ color: '#92400e' }}>Watch for</p>
+          <ul className="text-xs space-y-1" style={{ color: '#78350f' }}>
+            {advice.concerns.map((c, i) => (
+              <li key={i} className="flex gap-2"><span style={{ color: '#d97706' }}>·</span><span>{c}</span></li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {generatedAt && (
+        <p className="mono text-[9px] mt-3 pt-3 border-t italic" style={{ color: '#a16207', borderColor: 'rgba(180, 83, 9, 0.15)' }}>
+          Generated by AI from your visit data · {new Date(generatedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+        </p>
+      )}
     </div>
   );
 }
@@ -594,17 +800,16 @@ function EditableStat({ icon: Icon, label, value, editing, onEdit, onCancel, onS
 function VisitForm({ onSave, onCancel }) {
   const [type, setType] = useState('inspection');
   const [note, setNote] = useState('');
-  // Default to today, formatted for <input type="datetime-local">
   const localNow = () => {
     const d = new Date();
     d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
     return d.toISOString().slice(0, 16);
   };
   const [when, setWhen] = useState(localNow());
-  // Checks: null = not answered, 'yes' / 'no' / 'unsure'
-  const [checks, setChecks] = useState({
-    queen: null, brood: null, progress: null, calm: null, pests: null
-  });
+  // Initialize all 12 fields to null
+  const [checks, setChecks] = useState(() =>
+    INSPECTION_FIELDS.reduce((acc, f) => { acc[f.key] = null; return acc; }, {})
+  );
 
   const setCheck = (field, value) => {
     setChecks(c => ({ ...c, [field]: c[field] === value ? null : value }));
@@ -616,20 +821,30 @@ function VisitForm({ onSave, onCancel }) {
     onSave({ type, note: note.trim(), timestamp, checks });
   };
 
-  const checkRow = (field, label, posLabel = 'Yes', negLabel = 'No') => (
-    <div className="flex items-center justify-between py-1.5">
-      <span className="text-xs" style={{ color: '#451a03' }}>{label}</span>
-      <div className="flex gap-1">
+  // Confidence preview so Kim sees the answered count grow
+  const answered = Object.values(checks).filter(v => v !== null && v !== 'unsure').length;
+
+  // Group fields by section
+  const sections = {};
+  INSPECTION_FIELDS.forEach(f => {
+    if (!sections[f.section]) sections[f.section] = [];
+    sections[f.section].push(f);
+  });
+
+  const checkRow = (field) => (
+    <div key={field.key} className="flex items-center justify-between py-1.5 gap-2">
+      <span className="text-xs flex-1" style={{ color: '#451a03' }}>{field.question}</span>
+      <div className="flex gap-1 shrink-0">
         {[
-          { v: 'yes', text: posLabel, c: '#16a34a' },
-          { v: 'no', text: negLabel, c: '#dc2626' },
+          { v: 'yes', text: 'Yes', c: '#16a34a' },
+          { v: 'no', text: 'No', c: '#dc2626' },
           { v: 'unsure', text: '?', c: '#92400e' }
         ].map(({ v, text, c }) => (
-          <button key={v} onClick={() => setCheck(field, v)}
+          <button key={v} onClick={() => setCheck(field.key, v)}
             className="text-[10px] mono uppercase px-2.5 py-1 rounded-full tracking-wider"
             style={{
-              background: checks[field] === v ? c : 'rgba(180, 83, 9, 0.08)',
-              color: checks[field] === v ? '#fffbeb' : '#92400e'
+              background: checks[field.key] === v ? c : 'rgba(180, 83, 9, 0.08)',
+              color: checks[field.key] === v ? '#fffbeb' : '#92400e'
             }}>{text}</button>
         ))}
       </div>
@@ -660,15 +875,21 @@ function VisitForm({ onSave, onCancel }) {
         ))}
       </div>
 
-      {/* State checks — only show for inspections, since they don't fit other visit types */}
       {type === 'inspection' && (
         <div className="mb-3 pb-3 border-b" style={{ borderColor: 'rgba(180, 83, 9, 0.15)' }}>
-          <p className="mono text-[10px] uppercase tracking-wider mb-2" style={{ color: '#92400e' }}>Quick checks (optional)</p>
-          {checkRow('queen', 'Queen seen?')}
-          {checkRow('brood', 'Brood or eggs?')}
-          {checkRow('progress', 'Comb / honey progress?')}
-          {checkRow('calm', 'Calm temperament?')}
-          {checkRow('pests', 'Pests or disease?')}
+          <div className="flex items-center justify-between mb-2">
+            <p className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>Inspection checks</p>
+            <p className="mono text-[10px]" style={{ color: '#a16207' }}>{answered} / {INSPECTION_FIELDS.length} answered</p>
+          </div>
+          {Object.entries(sections).map(([sectionName, fields]) => (
+            <div key={sectionName} className="mb-3 last:mb-0">
+              <p className="mono text-[9px] uppercase tracking-widest mb-1 mt-2" style={{ color: '#a16207' }}>{sectionName}</p>
+              {fields.map(checkRow)}
+            </div>
+          ))}
+          <p className="text-[10px] mt-2 italic" style={{ color: '#a16207' }}>
+            All optional. The more you answer, the more confident the score.
+          </p>
         </div>
       )}
 
@@ -957,7 +1178,7 @@ function SettingsScreen({ settings, setSettings }) {
 
       <div className="comb-card rounded-2xl p-5 mb-4">
         <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03', marginBottom: 4 }}>About</h4>
-        <p className="text-xs" style={{ color: '#78350f' }}>Hive v0.3.0 · Built for Kim</p>
+        <p className="text-xs" style={{ color: '#78350f' }}>Hive v0.4.0 · Built for Kim</p>
         <p className="text-xs mt-2" style={{ color: '#a16207' }}>Updates arrive automatically when you open the app on Wi-Fi.</p>
       </div>
 
