@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronLeft, Plus, MapPin, Camera, Calendar, Sparkles, Wind, Sun,
   Droplets, TrendingUp, AlertCircle, Crown, Flower2, ThermometerSun,
-  Hexagon, Settings, BookOpen, Mic, MessageCircle, Send, Shield, Trash2, Download
+  Hexagon, Settings, BookOpen, Mic, MessageCircle, Send, Shield, Trash2, Download,
+  Image as ImageIcon, Pencil, Check, X
 } from 'lucide-react';
 
 /* ---------------- Storage helpers ---------------- */
@@ -60,6 +61,11 @@ export default function App() {
   const hiveVisits = visits.filter(v => v.hiveId === selectedHiveId).sort((a, b) => b.timestamp - a.timestamp);
 
   const addHive = (hive) => setHives(prev => [...prev, { ...hive, id: `hive-${Date.now()}` }]);
+  const updateHive = (hiveId, patch) => setHives(prev => prev.map(h => h.id === hiveId ? { ...h, ...patch } : h));
+  const deleteHive = (hiveId) => {
+    setHives(prev => prev.filter(h => h.id !== hiveId));
+    setVisits(prev => prev.filter(v => v.hiveId !== hiveId));
+  };
   const addVisit = (visit) => setVisits(prev => [...prev, { ...visit, id: `visit-${Date.now()}`, timestamp: Date.now() }]);
   const submitFeedback = (message, screenContext) => {
     setFeedback(prev => [...prev, {
@@ -68,7 +74,7 @@ export default function App() {
       screen: screenContext,
       timestamp: Date.now(),
       userAgent: navigator.userAgent,
-      version: '0.1.0'
+      version: '0.2.0'
     }]);
   };
 
@@ -119,7 +125,13 @@ export default function App() {
           />
         )}
         {screen === 'hive' && selectedHive && (
-          <HiveDetail hive={selectedHive} visits={hiveVisits} onAddVisit={addVisit} />
+          <HiveDetail
+            hive={selectedHive}
+            visits={hiveVisits}
+            onAddVisit={addVisit}
+            onUpdateHive={(patch) => updateHive(selectedHive.id, patch)}
+            onDeleteHive={() => { deleteHive(selectedHive.id); setScreen('home'); }}
+          />
         )}
         {screen === 'report' && (
           <WeeklyReport hives={hives} beginnerMode={settings.beginnerMode} />
@@ -264,9 +276,52 @@ function HiveCard({ hive, onClick }) {
   );
 }
 
+/* ---------------- Health computation ---------------- */
+function computeHealth(visits) {
+  // No visits → null (we'll display "—" and explain)
+  if (!visits || visits.length === 0) return { score: null, label: 'No data yet', detail: 'Log a few visits and a health trend will appear here.' };
+
+  const now = Date.now();
+  const day = 86400000;
+  const recentVisits = visits.filter(v => now - v.timestamp < 60 * day);
+
+  // Base from recency
+  const daysSinceLast = (now - visits[0].timestamp) / day;
+  let score = 100;
+  if (daysSinceLast > 30) score -= 30;
+  else if (daysSinceLast > 14) score -= 15;
+  else if (daysSinceLast > 7) score -= 5;
+
+  // Recent treatments are good
+  const treatments = recentVisits.filter(v => v.type === 'treatment').length;
+  if (treatments > 0) score += 5;
+
+  // Inspections in last 30 days are good
+  const inspections = recentVisits.filter(v => v.type === 'inspection').length;
+  if (inspections >= 2) score += 5;
+  else if (inspections === 0 && visits.length > 1) score -= 10;
+
+  // Concerning keywords in notes drop score
+  const concernWords = /queenless|defensive|aggressive|mites|disease|swarm|absconded|weak|dwindling|robbing/i;
+  const concerning = recentVisits.filter(v => concernWords.test(v.note || '')).length;
+  score -= concerning * 15;
+
+  score = Math.max(20, Math.min(100, score));
+
+  let label = 'Looking strong';
+  let detail = 'Your recent visit cadence and notes look healthy.';
+  if (score < 50) { label = 'Needs attention'; detail = 'Recent visits flagged concerns. Consider a thorough inspection.'; }
+  else if (score < 75) { label = 'Worth a closer look'; detail = 'Some signals suggest checking in soon.'; }
+
+  return { score: Math.round(score), label, detail };
+}
+
 /* ---------------- Hive Detail ---------------- */
-function HiveDetail({ hive, visits, onAddVisit }) {
+function HiveDetail({ hive, visits, onAddVisit, onUpdateHive, onDeleteHive }) {
   const [showAddVisit, setShowAddVisit] = useState(false);
+  const [editingField, setEditingField] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const health = computeHealth(visits);
 
   return (
     <div className="px-6 pb-32">
@@ -285,22 +340,46 @@ function HiveDetail({ hive, visits, onAddVisit }) {
       </div>
 
       <div className="comb-card rounded-2xl p-5 mb-4 flex items-center gap-5">
-        <div className="w-20 h-20 rounded-full flex items-center justify-center health-ring" style={{ '--p': `${hive.health * 3.6}deg` }}>
-          <div className="w-16 h-16 rounded-full bg-amber-50 flex flex-col items-center justify-center">
-            <span style={{ fontSize: 22, fontWeight: 600, color: '#451a03' }}>{hive.health}</span>
-            <span className="mono text-[9px]" style={{ color: '#92400e' }}>HEALTH</span>
+        {health.score !== null ? (
+          <div className="w-20 h-20 rounded-full flex items-center justify-center health-ring shrink-0" style={{ '--p': `${health.score * 3.6}deg` }}>
+            <div className="w-16 h-16 rounded-full bg-amber-50 flex flex-col items-center justify-center">
+              <span style={{ fontSize: 22, fontWeight: 600, color: '#451a03' }}>{health.score}</span>
+              <span className="mono text-[9px]" style={{ color: '#92400e' }}>HEALTH</span>
+            </div>
           </div>
-        </div>
-        <div className="flex-1">
-          <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03' }}>Looking strong</h4>
-          <p className="text-xs mt-1" style={{ color: '#78350f' }}>Activity is high. Population trending upward.</p>
+        ) : (
+          <div className="w-20 h-20 rounded-full flex items-center justify-center shrink-0" style={{ background: 'rgba(180, 83, 9, 0.12)' }}>
+            <div className="w-16 h-16 rounded-full bg-amber-50 flex flex-col items-center justify-center">
+              <span style={{ fontSize: 22, fontWeight: 400, color: '#92400e' }}>—</span>
+              <span className="mono text-[9px]" style={{ color: '#92400e' }}>HEALTH</span>
+            </div>
+          </div>
+        )}
+        <div className="flex-1 min-w-0">
+          <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03' }}>{health.label}</h4>
+          <p className="text-xs mt-1" style={{ color: '#78350f' }}>{health.detail}</p>
         </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 mb-4">
-        <StatCard icon={Crown} label="Queen" value={hive.queen} />
-        <StatCard icon={TrendingUp} label="Activity" value={hive.activity} />
-        <StatCard icon={ThermometerSun} label="Temperament" value={hive.temperament} />
+        <EditableStat
+          icon={Crown} label="Queen" value={hive.queen} editing={editingField === 'queen'}
+          onEdit={() => setEditingField('queen')} onCancel={() => setEditingField(null)}
+          onSave={(v) => { onUpdateHive({ queen: v }); setEditingField(null); }}
+          placeholder="e.g. Marked Blue (2024)"
+        />
+        <EditableStat
+          icon={ThermometerSun} label="Temperament" value={hive.temperament} editing={editingField === 'temperament'}
+          onEdit={() => setEditingField('temperament')} onCancel={() => setEditingField(null)}
+          onSave={(v) => { onUpdateHive({ temperament: v }); setEditingField(null); }}
+          placeholder="e.g. Calm, Defensive..."
+        />
+        <EditableStat
+          icon={Hexagon} label="Variety" value={hive.variety} editing={editingField === 'variety'}
+          onEdit={() => setEditingField('variety')} onCancel={() => setEditingField(null)}
+          onSave={(v) => { onUpdateHive({ variety: v }); setEditingField(null); }}
+          placeholder="e.g. Italian, Russian mix..."
+        />
         <StatCard icon={MapPin} label="Location" value={hive.location} />
       </div>
 
@@ -337,6 +416,30 @@ function HiveDetail({ hive, visits, onAddVisit }) {
           Log a Visit
         </button>
       )}
+
+      {/* Delete zone */}
+      <div className="mt-12 pt-6 border-t" style={{ borderColor: 'rgba(180, 83, 9, 0.15)' }}>
+        {confirmDelete ? (
+          <div className="comb-card rounded-2xl p-5">
+            <h4 style={{ fontSize: 15, fontWeight: 500, color: '#451a03', marginBottom: 6 }}>Delete {hive.name}?</h4>
+            <p className="text-xs mb-4" style={{ color: '#78350f' }}>
+              This will permanently remove the hive and all {visits.length} of its visit logs. This can't be undone.
+            </p>
+            <div className="flex gap-2">
+              <button onClick={() => setConfirmDelete(false)} className="flex-1 rounded-2xl py-3 mono text-xs uppercase tracking-widest" style={{ background: 'rgba(180, 83, 9, 0.1)', color: '#92400e' }}>
+                Cancel
+              </button>
+              <button onClick={onDeleteHive} className="flex-1 rounded-2xl py-3 mono text-xs uppercase tracking-widest" style={{ background: '#dc2626', color: '#fffbeb' }}>
+                Delete
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button onClick={() => setConfirmDelete(true)} className="w-full rounded-2xl py-3 flex items-center justify-center gap-2 mono text-xs uppercase tracking-widest" style={{ background: 'rgba(220, 38, 38, 0.08)', color: '#dc2626' }}>
+            <Trash2 size={14} /> Delete Hive
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -351,6 +454,48 @@ function StatCard({ icon: Icon, label, value }) {
   );
 }
 
+function EditableStat({ icon: Icon, label, value, editing, onEdit, onCancel, onSave, placeholder }) {
+  const [draft, setDraft] = useState(value || '');
+  useEffect(() => { setDraft(value || ''); }, [value, editing]);
+
+  if (editing) {
+    return (
+      <div className="comb-card rounded-2xl p-4 col-span-2">
+        <div className="flex items-center gap-2 mb-2">
+          <Icon size={16} color="#d97706" />
+          <div className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>{label}</div>
+        </div>
+        <input
+          autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={placeholder}
+          className="w-full bg-transparent outline-none border-b text-sm pb-1 mb-3"
+          style={{ borderColor: 'rgba(180, 83, 9, 0.3)', color: '#451a03' }}
+        />
+        <div className="flex gap-2">
+          <button onClick={onCancel} className="flex-1 rounded-xl py-2 mono text-[10px] uppercase tracking-wider" style={{ background: 'rgba(180, 83, 9, 0.1)', color: '#92400e' }}>
+            Cancel
+          </button>
+          <button onClick={() => onSave(draft.trim() || '—')} className="flex-1 rounded-xl py-2 mono text-[10px] uppercase tracking-wider" style={{ background: '#d97706', color: '#fffbeb' }}>
+            Save
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <button onClick={onEdit} className="comb-card rounded-2xl p-4 text-left relative group">
+      <Icon size={16} color="#d97706" className="mb-2" />
+      <div className="mono text-[10px] uppercase tracking-wider flex items-center justify-between" style={{ color: '#92400e' }}>
+        <span>{label}</span>
+        <Pencil size={10} style={{ opacity: 0.5 }} />
+      </div>
+      <div style={{ fontSize: 14, color: value && value !== '—' ? '#451a03' : '#a16207', fontWeight: 500, marginTop: 4, fontStyle: value && value !== '—' ? 'normal' : 'italic' }}>
+        {value && value !== '—' ? value : 'Tap to add'}
+      </div>
+    </button>
+  );
+}
+
 function VisitForm({ onSave, onCancel }) {
   const [type, setType] = useState('inspection');
   const [note, setNote] = useState('');
@@ -358,7 +503,7 @@ function VisitForm({ onSave, onCancel }) {
   return (
     <div className="comb-card rounded-2xl p-5">
       <h4 className="mono text-xs uppercase tracking-widest mb-3" style={{ color: '#92400e' }}>New Visit</h4>
-      <div className="flex gap-2 mb-3">
+      <div className="flex flex-wrap gap-2 mb-3">
         {['inspection', 'observation', 'treatment', 'harvest'].map((t) => (
           <button key={t} onClick={() => setType(t)}
             className="text-xs px-3 py-1.5 rounded-full mono uppercase tracking-wider"
@@ -372,7 +517,7 @@ function VisitForm({ onSave, onCancel }) {
         value={note}
         onChange={(e) => setNote(e.target.value)}
         placeholder="What did you observe?"
-        rows={4}
+        rows={3}
         className="w-full bg-transparent outline-none border rounded-xl p-3 text-sm"
         style={{ borderColor: 'rgba(180, 83, 9, 0.2)', color: '#451a03' }}
       />
@@ -451,31 +596,43 @@ function ReportCard({ tone, icon: Icon, label, title, body }) {
 /* ---------------- Add Hive ---------------- */
 function AddHive({ onSave }) {
   const [name, setName] = useState('');
-  const [variety, setVariety] = useState('Italian');
+  const [variety, setVariety] = useState('');
   const [location, setLocation] = useState('');
   const [coords, setCoords] = useState(null);
   const [photo, setPhoto] = useState(null);
   const [gettingLocation, setGettingLocation] = useState(false);
-  const fileInputRef = useRef(null);
+  const [manualLat, setManualLat] = useState('');
+  const [manualLng, setManualLng] = useState('');
+  const [showManualCoords, setShowManualCoords] = useState(false);
+  const cameraInputRef = useRef(null);
+  const libraryInputRef = useRef(null);
 
-  const handlePhoto = (e) => {
-    const file = e.target.files?.[0];
+  const handlePhotoFile = (file) => {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = (ev) => setPhoto(ev.target.result);
     reader.readAsDataURL(file);
+  };
 
-    // Try to get location at same time
-    if (!coords && 'geolocation' in navigator) {
-      setGettingLocation(true);
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-          setGettingLocation(false);
-        },
-        () => setGettingLocation(false),
-        { enableHighAccuracy: true, timeout: 8000 }
-      );
+  const getCurrentLocation = () => {
+    if (!('geolocation' in navigator)) return;
+    setGettingLocation(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setGettingLocation(false);
+      },
+      () => setGettingLocation(false),
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
+  const applyManualCoords = () => {
+    const lat = parseFloat(manualLat);
+    const lng = parseFloat(manualLng);
+    if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+      setCoords({ lat, lng });
+      setShowManualCoords(false);
     }
   };
 
@@ -487,13 +644,12 @@ function AddHive({ onSave }) {
       location: location.trim() || (coords ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}` : 'Location TBD'),
       coords,
       established: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-      health: 85,
       population: 'New',
-      queen: 'Unmarked',
-      variety,
+      queen: '',
+      variety: variety.trim() || 'Not sure',
       color: colors[Math.floor(Math.random() * colors.length)],
       activity: 'Establishing',
-      temperament: 'Unknown',
+      temperament: '',
       photo
     });
   };
@@ -503,23 +659,44 @@ function AddHive({ onSave }) {
       <h2 style={{ fontSize: 28, fontWeight: 400, color: '#451a03', letterSpacing: '-0.02em', marginBottom: 4 }}>
         New <span style={{ fontStyle: 'italic' }}>hive</span>
       </h2>
-      <p className="text-sm mb-6" style={{ color: '#78350f' }}>Snap a photo and we'll grab your location.</p>
+      <p className="text-sm mb-6" style={{ color: '#78350f' }}>Add a photo, name, and location.</p>
 
-      <input ref={fileInputRef} type="file" accept="image/*" capture="environment" onChange={handlePhoto} className="hidden" />
+      {/* Hidden inputs — camera vs library */}
+      <input ref={cameraInputRef} type="file" accept="image/*" capture="environment"
+        onChange={(e) => handlePhotoFile(e.target.files?.[0])} className="hidden" />
+      <input ref={libraryInputRef} type="file" accept="image/*"
+        onChange={(e) => handlePhotoFile(e.target.files?.[0])} className="hidden" />
 
-      <button onClick={() => fileInputRef.current?.click()}
-        className="w-full aspect-square comb-card rounded-3xl flex flex-col items-center justify-center gap-3 mb-4 border-2 border-dashed overflow-hidden"
-        style={{ borderColor: '#d97706' }}>
+      {/* Photo area */}
+      <div className="mb-4">
         {photo ? (
-          <img src={photo} alt="Hive" className="w-full h-full object-cover" />
+          <div className="relative">
+            <img src={photo} alt="Hive" className="w-full aspect-square rounded-3xl object-cover" />
+            <button onClick={() => setPhoto(null)}
+              className="absolute top-3 right-3 w-9 h-9 rounded-full flex items-center justify-center"
+              style={{ background: 'rgba(69, 26, 3, 0.7)', backdropFilter: 'blur(8px)' }}>
+              <X size={18} color="#fef3c7" />
+            </button>
+          </div>
         ) : (
-          <>
-            <Camera size={48} color="#d97706" strokeWidth={1.5} />
-            <span className="mono text-xs uppercase tracking-widest" style={{ color: '#92400e' }}>Tap to capture</span>
-            <span className="text-xs" style={{ color: '#a16207' }}>Location saved automatically</span>
-          </>
+          <div className="comb-card rounded-3xl border-2 border-dashed p-6 flex flex-col items-center gap-4" style={{ borderColor: '#d97706' }}>
+            <Camera size={40} color="#d97706" strokeWidth={1.5} />
+            <p className="text-xs text-center" style={{ color: '#78350f' }}>Add a photo of your hive</p>
+            <div className="flex gap-2 w-full">
+              <button onClick={() => cameraInputRef.current?.click()}
+                className="flex-1 rounded-2xl py-3 flex items-center justify-center gap-2 mono text-[10px] uppercase tracking-wider"
+                style={{ background: '#d97706', color: '#fffbeb' }}>
+                <Camera size={14} /> Camera
+              </button>
+              <button onClick={() => libraryInputRef.current?.click()}
+                className="flex-1 rounded-2xl py-3 flex items-center justify-center gap-2 mono text-[10px] uppercase tracking-wider"
+                style={{ background: 'rgba(217, 119, 6, 0.15)', color: '#92400e' }}>
+                <ImageIcon size={14} /> Library
+              </button>
+            </div>
+          </div>
         )}
-      </button>
+      </div>
 
       <div className="space-y-3">
         <div className="comb-card rounded-2xl p-4">
@@ -527,26 +704,70 @@ function AddHive({ onSave }) {
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Lavender, Hive #4..."
             className="w-full bg-transparent outline-none" style={{ fontSize: 16, color: '#451a03' }} />
         </div>
+
         <div className="comb-card rounded-2xl p-4">
           <label className="mono text-[10px] uppercase tracking-wider block mb-1" style={{ color: '#92400e' }}>Bee Variety</label>
-          <select value={variety} onChange={(e) => setVariety(e.target.value)} className="w-full bg-transparent outline-none" style={{ fontSize: 16, color: '#451a03' }}>
-            <option>Italian</option><option>Carniolan</option><option>Russian</option>
-            <option>Buckfast</option><option>Saskatraz</option><option>Not sure</option>
-          </select>
+          <input value={variety} onChange={(e) => setVariety(e.target.value)} placeholder="e.g. Italian, Russian, mutt..."
+            className="w-full bg-transparent outline-none" style={{ fontSize: 16, color: '#451a03' }} />
+          <p className="text-[10px] mt-1" style={{ color: '#a16207' }}>Free text — write whatever fits your bees.</p>
         </div>
+
         <div className="comb-card rounded-2xl p-4">
           <label className="mono text-[10px] uppercase tracking-wider block mb-1" style={{ color: '#92400e' }}>Location Label</label>
           <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Backyard, East Fence"
             className="w-full bg-transparent outline-none" style={{ fontSize: 16, color: '#451a03' }} />
         </div>
-        <div className="comb-card rounded-2xl p-4 flex items-center gap-3">
-          <MapPin size={20} color="#d97706" />
-          <div className="flex-1">
-            <div className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>GPS Coords</div>
-            <div style={{ fontSize: 13, color: '#451a03' }}>
-              {gettingLocation ? 'Locating...' : coords ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}` : 'Will capture with photo'}
+
+        {/* Location picker */}
+        <div className="comb-card rounded-2xl p-4">
+          <div className="flex items-center gap-3 mb-3">
+            <MapPin size={20} color="#d97706" />
+            <div className="flex-1 min-w-0">
+              <div className="mono text-[10px] uppercase tracking-wider" style={{ color: '#92400e' }}>GPS Coordinates</div>
+              <div style={{ fontSize: 13, color: coords ? '#451a03' : '#a16207', fontStyle: coords ? 'normal' : 'italic' }}>
+                {gettingLocation ? 'Locating...' : coords ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}` : 'Not set'}
+              </div>
             </div>
+            {coords && (
+              <button onClick={() => setCoords(null)} className="text-xs px-2 py-1 rounded-full" style={{ color: '#92400e' }}>
+                <X size={14} />
+              </button>
+            )}
           </div>
+
+          <div className="flex gap-2">
+            <button onClick={getCurrentLocation} disabled={gettingLocation}
+              className="flex-1 rounded-xl py-2.5 mono text-[10px] uppercase tracking-wider"
+              style={{ background: '#d97706', color: '#fffbeb' }}>
+              {gettingLocation ? 'Locating...' : 'Use Current GPS'}
+            </button>
+            <button onClick={() => setShowManualCoords(!showManualCoords)}
+              className="flex-1 rounded-xl py-2.5 mono text-[10px] uppercase tracking-wider"
+              style={{ background: 'rgba(217, 119, 6, 0.15)', color: '#92400e' }}>
+              Enter Manually
+            </button>
+          </div>
+
+          {showManualCoords && (
+            <div className="mt-3 pt-3 border-t" style={{ borderColor: 'rgba(180, 83, 9, 0.15)' }}>
+              <p className="text-[10px] mb-2" style={{ color: '#78350f' }}>
+                Open Google Maps, long-press the hive's spot, and copy the coordinates that appear.
+              </p>
+              <div className="flex gap-2 mb-2">
+                <input value={manualLat} onChange={(e) => setManualLat(e.target.value)} placeholder="Latitude"
+                  className="flex-1 bg-amber-50 rounded-lg px-3 py-2 outline-none border text-sm"
+                  style={{ borderColor: 'rgba(180, 83, 9, 0.2)', color: '#451a03' }} />
+                <input value={manualLng} onChange={(e) => setManualLng(e.target.value)} placeholder="Longitude"
+                  className="flex-1 bg-amber-50 rounded-lg px-3 py-2 outline-none border text-sm"
+                  style={{ borderColor: 'rgba(180, 83, 9, 0.2)', color: '#451a03' }} />
+              </div>
+              <button onClick={applyManualCoords}
+                className="w-full rounded-lg py-2 mono text-[10px] uppercase tracking-wider"
+                style={{ background: '#d97706', color: '#fffbeb' }}>
+                Apply
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -577,7 +798,7 @@ function SettingsScreen({ settings, setSettings }) {
 
       <div className="comb-card rounded-2xl p-5 mb-4">
         <h4 style={{ fontSize: 16, fontWeight: 500, color: '#451a03', marginBottom: 4 }}>About</h4>
-        <p className="text-xs" style={{ color: '#78350f' }}>Hive v0.1.0 · Built for Kim</p>
+        <p className="text-xs" style={{ color: '#78350f' }}>Hive v0.2.0 · Built for Kim</p>
         <p className="text-xs mt-2" style={{ color: '#a16207' }}>Updates arrive automatically when you open the app on Wi-Fi.</p>
       </div>
 
